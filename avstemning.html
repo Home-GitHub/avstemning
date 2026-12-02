@@ -854,7 +854,7 @@ import { getDatabase, ref, set, get, update, onValue, onChildAdded, remove, runT
 // Make all window functions available immediately
 Object.defineProperty(window, '__moduleReady', { value: true });
 
-const VERSION = 'Avstemning v5.3';
+const VERSION = 'Avstemning v5.4';
 console.log(VERSION);
 {const _v=document.getElementById('app-version');if(_v)_v.textContent=VERSION.replace('Avstemning ','');}
 
@@ -916,6 +916,7 @@ let state = {
   finalShown: false,
   endedHandled: false,
   activityWinnerTimer: null,
+  diplomaTimer: null,
 };
 
 function ls(k,v){if(v===undefined)return localStorage.getItem(k);if(v===null)localStorage.removeItem(k);else localStorage.setItem(k,v);}
@@ -946,6 +947,8 @@ function showScreen(id){
     if(id==='screen-final'){
       forceNextBtn.textContent='🏆';
       forceNextBtn.setAttribute('data-action','openExternalWinner');
+      // Jury av: ingen jury-valg, så 🏆-knappen skjules
+      if(state.session&&state.session.jury===false)forceNextBtn.style.display='none';
     } else {
       forceNextBtn.textContent='➡️';
       forceNextBtn.setAttribute('data-action','forceNext');
@@ -1519,7 +1522,12 @@ async function handleEndedState(session){
   const freshSession=freshSnap.exists()?freshSnap.val():session;
   // Beregn og lagre vinnere – kun admin gjør dette
   if(state.isAdmin){
-    await calcExternalWinner(freshSession);
+    if(freshSession.jury===false){
+      // Jury av: automatisk vinner/diplom 60 sek etter slutt (settes opp på nytt ved reload)
+      if(!freshSession.externalWinner)await scheduleAutoDiploma(freshSession);
+    }else{
+      await calcExternalWinner(freshSession);
+    }
     // Blindtest: fasiten avsløres automatisk når spillet er ferdig
     if(freshSession.blindtest&&!freshSession.blindtestRevealed){
       await update(ref(db,`sessions/${state.sessionId}`),{blindtestRevealed:true});
@@ -2548,37 +2556,83 @@ window.saveExternalResults=async function(results){
   await update(ref(db,`sessions/${state.sessionId}`),{externalResults:results});
 };
 
-// ========== PUNKT 52 – CALC EXTERNAL WINNER ==========
-async function calcExternalWinner(session){
-  const externalResults=session.externalResults||null;
-  if(!externalResults||!externalResults['1'])return null;
-  const juryFirstPlace=externalResults['1'];
-  // Finn indeksen til juryens 1. plass-emne
+// ========== AUTOMATISK VINNER (Jury av) – ren logikk, ingen DOM ==========
+// Deltakere som hadde emnet (indeks i session.subjects) som personlig favoritt, med vekting
+function fansForSubject(session,subjectIdx){
   const subjects=session.subjects?Object.values(session.subjects):[];
-  const subjectIdx=subjects.findIndex(s=>s.name===juryFirstPlace);
-  if(subjectIdx===-1)return null;
-  // Finn alle deltakere som har jury-emnet som sin personlige #1
+  const cats=session.categories?Object.values(session.categories):[];
   const votes=session.votes||{};
-  const participants=session.participants?Object.entries(session.participants):[];
-  const winners=[];
-  participants.forEach(([pid,p])=>{
-    let bestIdx=-1;
-    let bestScore=-1;
+  const fans=[];
+  Object.entries(session.participants||{}).forEach(([pid,p])=>{
+    let bestIdx=-1,bestScore=-1;
     subjects.forEach((sub,si)=>{
       const v=votes[si]&&votes[si][pid];
       if(!v)return;
-      const total=Object.values(v.votes||{}).reduce((sum,val)=>sum+(val||0),0);
-      if(total>bestScore){bestScore=total;bestIdx=si;}
+      let sc=0;
+      cats.forEach(cat=>{const k=cat.key||safeKey(cat.name);sc+=((v.votes&&v.votes[k])||0)*(cat.weight||1);});
+      if(sc>bestScore){bestScore=sc;bestIdx=si;}
     });
-    if(bestIdx===subjectIdx&&bestScore>0)winners.push(p.name||pid);
+    if(bestIdx===subjectIdx&&bestScore>0)fans.push(p.name||pid);
   });
-  if(winners.length===0)return null;
-  // Lagre vinner(e) til Firebase
+  return fans;
+}
+
+// Emne(r) med flest poeng, regnet med vekting (samme som 🥇 i Topp-listen). Uavgjort gir flere.
+function calcAutoWinnerNames(session){
+  const subjects=dedupeSubjects(session.subjects?Object.values(session.subjects):[]);
+  const cats=session.categories?Object.values(session.categories):[];
+  const votes=session.votes||{};
+  const participants=session.participants?Object.keys(session.participants):[];
+  const scores=calcScores(subjects,cats,votes,participants);
+  if(!scores.length||!(scores[0].total>0))return [];
+  const top=scores[0].total;
+  return scores.filter(s=>Math.abs(s.total-top)<1e-9).map(s=>s.name);
+}
+
+// Admin: kunngjør automatisk vinner 60 sekunder etter at spillet er ferdig.
+// Tidspunktet lagres i Firebase (diplomaAt), så timeren settes opp på nytt ved reload.
+async function scheduleAutoDiploma(session){
+  const sid=state.sessionId;
+  let at=session.diplomaAt;
+  if(!at){
+    at=Date.now()+60000;
+    await update(ref(db,`sessions/${sid}`),{diplomaAt:at});
+  }
+  if(state.diplomaTimer)clearTimeout(state.diplomaTimer);
+  state.diplomaTimer=setTimeout(async()=>{
+    const snap=await get(ref(db,`sessions/${sid}`));
+    const fresh=snap.exists()?snap.val():session;
+    if(fresh.status!=='ended'||fresh.externalWinner)return;
+    await calcExternalWinner(fresh);
+  },Math.max(0,at-Date.now()));
+}
+
+// ========== PUNKT 52 – CALC EXTERNAL WINNER ==========
+async function calcExternalWinner(session){
+  const subjects=session.subjects?Object.values(session.subjects):[];
+  // Jury av: emnet/emnene med flest poeng. Jury på: juryens 1. plass.
+  let names=[];
+  if(session.jury===false){
+    names=calcAutoWinnerNames(session);
+  }else{
+    const externalResults=session.externalResults||null;
+    if(!externalResults||!externalResults['1'])return null;
+    names=[externalResults['1']];
+  }
+  // For hvert vinner-emne: finn deltakerne som hadde det som personlig favoritt (tom liste er gyldig)
+  const entries=[];
+  names.forEach(n=>{
+    const idx=subjects.findIndex(s=>s.name===n);
+    if(idx===-1)return;
+    entries.push({subjectName:n,winners:fansForSubject(session,idx)});
+  });
+  if(!entries.length)return null;
+  // Lagre vinner(e) til Firebase. winners/subjectName speiler første oppføring (som før).
   await update(ref(db,`sessions/${state.sessionId}`),{
     status:'externalWinner',
-    externalWinner:{winners,subjectName:juryFirstPlace}
+    externalWinner:{winners:entries[0].winners,subjectName:entries[0].subjectName,entries}
   });
-  return{winners,subjectName:juryFirstPlace};
+  return entries;
 }
 
 // ========== PUNKT 63 – CALC ACTIVITY WINNER ==========
@@ -3104,8 +3158,8 @@ function buildDiplom(winnerName,subjectName,sessionName){
         <div class="diplom-label">Vinneren av</div>
         <div class="diplom-title">${sessionName}</div>
         <div class="diplom-divider"></div>
-        <div class="diplom-winner-label">Jury-vinner</div>
-        <div class="diplom-winner">${winnerName}</div>
+        ${winnerName?`<div class="diplom-winner-label">Jury-vinner</div>
+        <div class="diplom-winner">${winnerName}</div>`:''}
         <div class="diplom-emne">« ${subjectName} »</div>
         <div class="diplom-meta">
           <div class="diplom-mi"><div>Dato</div><div class="diplom-mv">${dato}</div></div>
@@ -3115,7 +3169,7 @@ function buildDiplom(winnerName,subjectName,sessionName){
       <div class="diplom-sheen"></div>
       <div class="diplom-border"></div>
     </div>
-    <button class="diplom-share" onclick="window.shareDiplom()">Del diplom 🎉</button>`;
+    <button class="diplom-share" onclick="window.shareDiplom(this)">Del diplom 🎉</button>`;
   // Bygg stråler
   requestAnimationFrame(()=>{
     ['diplom-rays-top','diplom-rays-bot'].forEach((id,isBot)=>{
@@ -3280,8 +3334,8 @@ window.shareActivityDiplom=async function(){
   },'image/png');
 };
 
-window.shareDiplom=async function(){
-  const diplom=document.getElementById('diplom-main');
+window.shareDiplom=async function(btn){
+  const diplom=(btn&&btn.closest&&btn.closest('.diplom-wrap'))||document.getElementById('diplom-main');
   if(!diplom)return;
   const winnerEl=diplom.querySelector('.diplom-winner');
   const emneEl=diplom.querySelector('.diplom-emne');
@@ -3343,12 +3397,12 @@ window.shareDiplom=async function(){
   ctx.beginPath();ctx.moveTo(60,360);ctx.lineTo(W-60,360);ctx.stroke();
   // «Jury-vinner»
   ctx.font='500 20px DM Sans,sans-serif';ctx.fillStyle='rgba(232,195,106,0.7)';
-  ctx.letterSpacing='4px';ctx.fillText('JURY-VINNER',W/2,400);ctx.letterSpacing='0px';
+  if(winnerName){ctx.letterSpacing='4px';ctx.fillText('JURY-VINNER',W/2,400);ctx.letterSpacing='0px';}
   // Vinnernavn - gull gradient
   ctx.font='700 64px DM Sans,sans-serif';
   const gold=ctx.createLinearGradient(W/2-200,430,W/2,510);
   gold.addColorStop(0,'#ffffff');gold.addColorStop(0.5,'#e8c36a');gold.addColorStop(1,'#b8922a');
-  ctx.fillStyle=gold;ctx.fillText(winnerName,W/2,490);
+  if(winnerName){ctx.fillStyle=gold;ctx.fillText(winnerName,W/2,490);}
   // Emne
   ctx.font='italic 500 28px DM Sans,sans-serif';ctx.fillStyle='rgba(200,160,255,0.85)';
   ctx.fillText(emne,W/2,544);
@@ -3395,7 +3449,7 @@ window.shareDiplom=async function(){
 
 function showExternalWinnerTab(session,silent){
   const ew=session.externalWinner;
-  if(!ew||!ew.winners||!ew.subjectName)return;
+  if(!ew||!ew.subjectName)return;
   // Stopp rulling
   state.finalRollStopped=true;
   const alreadyBuilt=!!document.getElementById('tab-btn-trophy');
@@ -3414,15 +3468,20 @@ function showExternalWinnerTab(session,silent){
     const container=document.getElementById('trophy-diplom-content');
     if(container){
       container.innerHTML='';
-      const winnerName=ew.winners.join('\n');
-      const diplom=buildDiplom(winnerName,labelFor(session,ew.subjectName),session.name||'');
-      // Separate linjer i diplom-winner-elementet
-      const winnerEl=diplom.querySelector('.diplom-winner');
-      if(winnerEl){
-        winnerEl.style.whiteSpace='pre-line';
-        winnerEl.style.lineHeight='1.4';
-      }
-      container.appendChild(diplom);
+      // Ett diplom per vinner-emne (flere ved uavgjort). Eldre økter har bare winners/subjectName.
+      const entries=(ew.entries&&ew.entries.length)?ew.entries:[{subjectName:ew.subjectName,winners:ew.winners||[]}];
+      entries.forEach((e,i)=>{
+        const winnerName=(e.winners||[]).join('\n');
+        const diplom=buildDiplom(winnerName,labelFor(session,e.subjectName),session.name||'');
+        // Separate linjer i diplom-winner-elementet
+        const winnerEl=diplom.querySelector('.diplom-winner');
+        if(winnerEl){
+          winnerEl.style.whiteSpace='pre-line';
+          winnerEl.style.lineHeight='1.4';
+        }
+        if(i>0)diplom.style.marginTop='24px';
+        container.appendChild(diplom);
+      });
     }
   }
   if(silent){
