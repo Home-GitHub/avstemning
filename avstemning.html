@@ -487,6 +487,7 @@ label{font-size:11px;color:var(--muted);margin-bottom:5px;display:block;text-tra
     </div>
     <div style="margin-top:16px;text-align:center;font-size:13px;color:var(--muted);" id="waiting-name-display"></div>
     <div id="admin-login-btn-wrap" style="text-align:center;margin-top:20px;"><button id="admin-login-btn" style="background:var(--surface2);border:1px solid var(--border);border-radius:10px;color:var(--muted);font-family:DM Sans,sans-serif;font-size:13px;padding:8px 20px;cursor:pointer;">🔑 Admin</button></div>
+    <div style="text-align:center;margin-top:14px;font-size:11px;color:var(--muted);letter-spacing:0.5px;" id="app-version"></div>
   </div>
 </div>
 
@@ -855,6 +856,7 @@ Object.defineProperty(window, '__moduleReady', { value: true });
 
 const VERSION = 'Avstemning v5.3';
 console.log(VERSION);
+{const _v=document.getElementById('app-version');if(_v)_v.textContent=VERSION.replace('Avstemning ','');}
 
 const FIREBASE_CONFIG = {
   apiKey: "AIzaSyBaIhaNT-4uCh5DOVErY6HEF88SE0nSAO4",
@@ -1494,6 +1496,20 @@ async function handleSessionState(session){
   if(session.status==='voting'){showVotingScreen(session);return;}
 }
 
+// ========== FASIT – ER BLINDTEST AVSLØRT? (ren logikk, ingen DOM) ==========
+function isRevealed(session){
+  if(!session)return false;
+  if(session.blindtestRevealed)return true;
+  return !!session.blindtest&&['ended','externalWinner','activityWinner'].includes(session.status);
+}
+
+// Visningsnavn: «B – Aass Pils» etter avsløring, ellers bare navnet/bokstaven (ren logikk, ingen DOM)
+function labelFor(session,name){
+  const info=session&&session.blindtestMap&&session.blindtestMap[name];
+  if(isRevealed(session)&&info&&info.realName)return `${name} – ${info.realName}`;
+  return name;
+}
+
 // ========== PUNKT 64 – HANDLE ENDED STATE ==========
 async function handleEndedState(session){
   if(state.endedHandled)return;
@@ -1504,6 +1520,10 @@ async function handleEndedState(session){
   // Beregn og lagre vinnere – kun admin gjør dette
   if(state.isAdmin){
     await calcExternalWinner(freshSession);
+    // Blindtest: fasiten avsløres automatisk når spillet er ferdig
+    if(freshSession.blindtest&&!freshSession.blindtestRevealed){
+      await update(ref(db,`sessions/${state.sessionId}`),{blindtestRevealed:true});
+    }
   }
   // Vis endelig resultat for alle
   showFinalLeaderboard(freshSession);
@@ -2207,7 +2227,7 @@ function showFinalLeaderboard(session){
         const halfL=fanDetails.slice(0,Math.ceil(fanDetails.length/2));
         const halfR=fanDetails.slice(Math.ceil(fanDetails.length/2));
         const fanHtml=fanDetails.length>0?`<div class="final-fans"><div class="final-fans-col">${halfL.map(f=>`<div class="fan-name">${f.name} <span class="fan-score">${f.score}p</span></div>`).join('')}</div><div class="final-fans-col">${halfR.map(f=>`<div class="fan-name">${f.name} <span class="fan-score">${f.score}p</span></div>`).join('')}</div></div>`:'';
-        div.innerHTML=`<div class="final-winner-emoji">🥇</div><div class="final-winner-name">${item.name}</div><div class="final-winner-score" id="final-score-0">0</div><div style="font-size:12px;color:var(--muted);margin-top:4px;">poeng totalt</div>${fanHtml}`;
+        div.innerHTML=`<div class="final-winner-emoji">🥇</div><div class="final-winner-name">${labelFor(session,item.name)}</div><div class="final-winner-score" id="final-score-0">0</div><div style="font-size:12px;color:var(--muted);margin-top:4px;">poeng totalt</div>${fanHtml}`;
         container.appendChild(div);
         animateCount('final-score-0',0,Math.round(item.total),1200);
       }else if(i===1||i===2){
@@ -2216,23 +2236,21 @@ function showFinalLeaderboard(session){
         const pct=max>0?(item.total/max*100):0;
         const div=document.createElement('div');
         div.style.cssText=`background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:14px 16px;margin-bottom:10px;display:flex;align-items:center;gap:12px;`;
-        div.innerHTML=`<div style="font-size:24px;">${medal}</div><div style="flex:1;font-size:15px;font-weight:500;">${item.name}</div><div style="font-family:'Bebas Neue',sans-serif;font-size:28px;color:var(--${cls==='silver'?'silver':'bronze'});" id="final-score-${i}">0</div>`;
+        div.innerHTML=`<div style="font-size:24px;">${medal}</div><div style="flex:1;font-size:15px;font-weight:500;">${labelFor(session,item.name)}</div><div style="font-family:'Bebas Neue',sans-serif;font-size:28px;color:var(--${cls==='silver'?'silver':'bronze'});" id="final-score-${i}">0</div>`;
         container.appendChild(div);
         animateCount(`final-score-${i}`,0,Math.round(item.total),800);
       }else{
         const pct=max>0?(item.total/max*100):0;
         const div=document.createElement('div');
         div.style.cssText=`display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--border);`;
-        div.innerHTML=`<div style="font-size:14px;color:var(--muted);width:28px;text-align:center;">#${i+1}</div><div style="flex:1;font-size:14px;">${item.name}</div><div style="font-size:16px;font-weight:600;color:var(--muted);" id="final-score-${i}">0</div>`;
+        div.innerHTML=`<div style="font-size:14px;color:var(--muted);width:28px;text-align:center;">#${i+1}</div><div style="flex:1;font-size:14px;">${labelFor(session,item.name)}</div><div style="font-size:16px;font-weight:600;color:var(--muted);" id="final-score-${i}">0</div>`;
         container.appendChild(div);
         animateCount(`final-score-${i}`,0,Math.round(item.total),600);
       }
     },i*300);
   });
-  // Blindtest reveal button
-  if(session.blindtest&&session.blindtestLocked&&!session.blindtestRevealed){
-    document.getElementById('blindtest-reveal-section').style.display='block';
-  }else if(session.blindtestRevealed&&session.blindtestMap){
+  // Blindtest: fasit vises automatisk når spillet er ferdig (ingen knapp)
+  if(isRevealed(session)&&session.blindtestMap){
     showFasit(session);
   }
   // Build dynamic tabs from resultConfig
@@ -2918,7 +2936,7 @@ function renderJudgeBreakdown(containerId, session) {
     const topStr = judge.subjectScores.filter(s=>s.total>0).slice(0, 3).map((s, si) =>
       `<div style="display:flex;align-items:center;gap:8px;padding:4px 0;border-top:1px solid var(--border);">
         <div style="font-size:14px;width:24px;">${medals[si]}</div>
-        <div style="flex:1;font-size:13px;">${s.name}</div>
+        <div style="flex:1;font-size:13px;">${labelFor(session,s.name)}</div>
         <div style="font-family:'Bebas Neue',sans-serif;font-size:18px;color:var(--accent);">${Math.round(s.total)}p</div>
       </div>`
     ).join('');
@@ -3397,7 +3415,7 @@ function showExternalWinnerTab(session,silent){
     if(container){
       container.innerHTML='';
       const winnerName=ew.winners.join('\n');
-      const diplom=buildDiplom(winnerName,ew.subjectName,session.name||'');
+      const diplom=buildDiplom(winnerName,labelFor(session,ew.subjectName),session.name||'');
       // Separate linjer i diplom-winner-elementet
       const winnerEl=diplom.querySelector('.diplom-winner');
       if(winnerEl){
