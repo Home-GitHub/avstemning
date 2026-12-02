@@ -115,6 +115,7 @@ select option{background:var(--surface2);}
     <span class="logo-dot"></span>
     Avstemning
     <span class="logo-sub">Generator</span>
+    <span class="logo-sub" id="gen-version"></span>
   </div>
   <div class="topbar-right">
     <div class="firebase-size" id="firebase-size">Laster...</div>
@@ -342,8 +343,9 @@ const FIREBASE_CONFIG = {
 
 const app = initializeApp(FIREBASE_CONFIG);
 const db = getDatabase(app);
-const GENERATOR_VERSION = 'Generator v1.2';
+const GENERATOR_VERSION = 'Generator v1.3';
 console.log(GENERATOR_VERSION);
+document.getElementById('gen-version').textContent = GENERATOR_VERSION.replace('Generator ','');
 const APP_URL = "https://home-github.github.io/avstemning/avstemning.html";
 
 let subjects = [], categories = [], bingoTexts = [], blindtestEnabled = false, juryEnabled = false;
