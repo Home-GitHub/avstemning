@@ -164,6 +164,13 @@ select option{background:var(--surface2);}
             </div>
             <div class="toggle" id="blindtest-toggle" data-action="toggleBlindtest"></div>
           </div>
+          <div class="toggle-row">
+            <div>
+              <div class="toggle-label">Jury</div>
+              <div class="toggle-sub">Ekstern jury velger vinner. Av = flest poeng vinner automatisk</div>
+            </div>
+            <div class="toggle on" id="jury-toggle" data-action="toggleJury"></div>
+          </div>
           <div class="divider" style="margin:16px 0 12px;"></div>
           <div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:0.8px;margin-bottom:10px;">Resultatvisning</div>
           <div style="font-size:11px;color:var(--muted);margin-bottom:12px;">Vises i leaderboard og sluttresultat</div>
@@ -339,7 +346,7 @@ const GENERATOR_VERSION = 'Generator v1.2';
 console.log(GENERATOR_VERSION);
 const APP_URL = "https://home-github.github.io/avstemning/avstemning.html";
 
-let subjects = [], categories = [], bingoTexts = [], blindtestEnabled = false;
+let subjects = [], categories = [], bingoTexts = [], blindtestEnabled = false, juryEnabled = true;
 let resultConfig = { toplist: false, categories: false, judges: true };
 
 window.toggleResult = function(key) {
@@ -490,6 +497,11 @@ window.toggleBlindtest = () => {
   document.getElementById('blindtest-toggle').classList.toggle('on', blindtestEnabled);
 };
 
+window.toggleJury = () => {
+  juryEnabled = !juryEnabled;
+  document.getElementById('jury-toggle').classList.toggle('on', juryEnabled);
+};
+
 // CREATE SESSION
 window.createSession = async () => {
   const name = document.getElementById('cfg-name').value.trim();
@@ -515,7 +527,7 @@ window.createSession = async () => {
   const bingoObj = bingoTexts.length ? bingoTexts : null;
   await set(ref(db,`sessions/${slug}`),{
     name,password,theme,minutesPerSubject:minutes,leaderboardSeconds:lbSecs,
-    blindtest:blindtestEnabled,blindtestLocked:false,blindtestRevealed:false,
+    blindtest:blindtestEnabled,jury:juryEnabled,blindtestLocked:false,blindtestRevealed:false,
     resultConfig:buildResultConfig(),
     bingo:bingoObj,
     status:'published',currentSubjectIndex:0,subjects:subjectsObj,categories:categoriesObj,createdAt:Date.now()
@@ -528,8 +540,9 @@ window.createSession = async () => {
   document.getElementById('success-qr').innerHTML = '';
   new QRCode(document.getElementById('success-qr'),{text:url,width:180,height:180,colorDark:'#000',colorLight:'#fff'});
   document.getElementById('success-modal').classList.add('open');
-  subjects=[]; categories=[]; bingoTexts=[]; blindtestEnabled=false;
+  subjects=[]; categories=[]; bingoTexts=[]; blindtestEnabled=false; juryEnabled=true;
   document.getElementById('blindtest-toggle').classList.remove('on');
+  document.getElementById('jury-toggle').classList.add('on');
   document.getElementById('cfg-name').value=''; document.getElementById('cfg-slug').value='';
   renderChips(); document.getElementById('import-preview').style.display='none';
 };
