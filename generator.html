@@ -146,7 +146,7 @@ select option{background:var(--surface2);}
           <label>Admin-passord</label>
           <input type="password" id="cfg-password" value="123">
           <label>Tema</label>
-          <select id="cfg-theme" style="margin-bottom:14px;">
+          <select id="cfg-theme" style="margin-bottom:14px;" onchange="fillSessionTexts()">
             <option value="standard">🖤 Standard</option>
             <option value="pub">🍺 Pub / Ølsmaking</option>
             <option value="vin">🍷 Vinsmaking</option>
@@ -154,6 +154,12 @@ select option{background:var(--surface2);}
             <option value="mat">🍕 Mat / Restaurant</option>
             <option value="party">🎉 Party / Generisk</option>
           </select>
+          <label>Diplom: overskrift</label>
+          <input type="text" id="cfg-dt-heading" placeholder="f.eks. Beste øl">
+          <label>Diplom: linje over navnene (Jury av)</label>
+          <input type="text" id="cfg-dt-fans" placeholder="f.eks. Favoritt hos">
+          <label>Diplom: linje over navnene (Jury på)</label>
+          <input type="text" id="cfg-dt-jury" placeholder="f.eks. Jury-vinner" style="margin-bottom:14px;">
           <label>Emnetid (minutter, 0 = manuell)</label>
           <input type="number" id="cfg-minutes" value="3" min="0" max="60">
           <label>Leaderboard-tid (sekunder, 0 = manuell)</label>
@@ -343,7 +349,7 @@ const FIREBASE_CONFIG = {
 
 const app = initializeApp(FIREBASE_CONFIG);
 const db = getDatabase(app);
-const GENERATOR_VERSION = 'Generator v1.3';
+const GENERATOR_VERSION = 'Generator v1.4';
 console.log(GENERATOR_VERSION);
 document.getElementById('gen-version').textContent = GENERATOR_VERSION.replace('Generator ','');
 const APP_URL = "https://home-github.github.io/avstemning/avstemning.html";
@@ -531,6 +537,11 @@ window.createSession = async () => {
     name,password,theme,minutesPerSubject:minutes,leaderboardSeconds:lbSecs,
     blindtest:blindtestEnabled,jury:juryEnabled,blindtestLocked:false,blindtestRevealed:false,
     resultConfig:buildResultConfig(),
+    diplomTekster:{
+      heading:document.getElementById('cfg-dt-heading').value.trim(),
+      fansLabel:document.getElementById('cfg-dt-fans').value.trim(),
+      juryLabel:document.getElementById('cfg-dt-jury').value.trim()
+    },
     bingo:bingoObj,
     status:'published',currentSubjectIndex:0,subjects:subjectsObj,categories:categoriesObj,createdAt:Date.now()
   });
@@ -545,6 +556,7 @@ window.createSession = async () => {
   subjects=[]; categories=[]; bingoTexts=[]; blindtestEnabled=false; juryEnabled=false;
   document.getElementById('blindtest-toggle').classList.remove('on');
   document.getElementById('jury-toggle').classList.remove('on');
+  fillSessionTexts();
   document.getElementById('cfg-name').value=''; document.getElementById('cfg-slug').value='';
   renderChips(); document.getElementById('import-preview').style.display='none';
 };
@@ -649,6 +661,14 @@ function initThemeManager() {
     const isOn=enabledThemes[t.id]!==false;
     row.innerHTML=`<div style="display:flex;align-items:center;gap:12px;"><div style="width:36px;height:36px;border-radius:8px;background:${t.bg};border:1px solid #333;flex-shrink:0;"></div><div class="toggle-label">${t.name}</div></div><div class="toggle${isOn?' on':''}" id="tt-${t.id}" data-action="toggleTheme" data-arg="${t.id}"></div>`;
     container.appendChild(row);
+    // Diplomtekster for dette temaet
+    const tx=getThemeTexts(t.id);
+    const esc=v=>String(v||'').replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;');
+    const st='width:100%;background:var(--surface);border:1px solid var(--border);border-radius:6px;color:var(--text);font-size:13px;padding:6px 8px;margin-bottom:6px;';
+    const box=document.createElement('div');
+    box.style.cssText='padding:2px 0 14px 48px;border-bottom:1px solid var(--border);';
+    box.innerHTML=`<div style="font-size:11px;color:var(--muted);margin-bottom:4px;">Diplom: overskrift</div><input type="text" style="${st}" value="${esc(tx.heading)}" oninput="saveThemeText('${t.id}','heading',this.value)"><div style="font-size:11px;color:var(--muted);margin-bottom:4px;">Linje over navnene (Jury av)</div><input type="text" style="${st}" value="${esc(tx.fansLabel)}" oninput="saveThemeText('${t.id}','fansLabel',this.value)"><div style="font-size:11px;color:var(--muted);margin-bottom:4px;">Linje over navnene (Jury på)</div><input type="text" style="${st}" value="${esc(tx.juryLabel)}" oninput="saveThemeText('${t.id}','juryLabel',this.value)">`;
+    container.appendChild(box);
   });
   updateThemeSelect();
 }
@@ -665,7 +685,37 @@ function updateThemeSelect() {
   const cur=sel.value; sel.innerHTML='';
   THEMES.filter(t=>enabledThemes[t.id]!==false).forEach(t=>{const o=document.createElement('option');o.value=t.id;o.textContent=t.name;sel.appendChild(o);});
   if ([...sel.options].some(o=>o.value===cur)) sel.value=cur;
+  if (window.fillSessionTexts) window.fillSessionTexts();
 }
+
+// DIPLOMTEKSTER PER TEMA (standard; kan overstyres i Temaer-fanen, lagres i nettleseren)
+const THEME_TEXT_DEFAULTS = {
+  standard:{heading:'Vinner',fansLabel:'Favoritt hos',juryLabel:'Jury-vinner'},
+  pub:{heading:'Beste øl',fansLabel:'Favoritt hos',juryLabel:'Jury-vinner'},
+  vin:{heading:'Beste vin',fansLabel:'Favoritt hos',juryLabel:'Jury-vinner'},
+  mgp:{heading:'Beste bidrag',fansLabel:'Favoritt hos',juryLabel:'Jury-vinner'},
+  mat:{heading:'Beste rett',fansLabel:'Favoritt hos',juryLabel:'Jury-vinner'},
+  party:{heading:'Vinner',fansLabel:'Favoritt hos',juryLabel:'Jury-vinner'},
+};
+function getThemeTexts(id){
+  let ov={};
+  try{ov=(JSON.parse(localStorage.getItem('themeTexts')||'{}')[id])||{};}catch(e){}
+  return Object.assign({},THEME_TEXT_DEFAULTS[id]||{},ov);
+}
+window.saveThemeText = (id,key,val) => {
+  let all={};
+  try{all=JSON.parse(localStorage.getItem('themeTexts')||'{}');}catch(e){}
+  all[id]=Object.assign(all[id]||{},{[key]:val});
+  localStorage.setItem('themeTexts',JSON.stringify(all));
+};
+// Fyll feltene i «Ny avstemning» fra valgt tema
+window.fillSessionTexts = () => {
+  const id=document.getElementById('cfg-theme').value;
+  const t=getThemeTexts(id);
+  document.getElementById('cfg-dt-heading').value=t.heading||'';
+  document.getElementById('cfg-dt-fans').value=t.fansLabel||'';
+  document.getElementById('cfg-dt-jury').value=t.juryLabel||'';
+};
 
 function showErr(el,msg){el.textContent=msg;el.style.display='block';}
 
